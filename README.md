@@ -44,21 +44,36 @@
 ## 系統架構與預測流程
 
 ```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    wrappingWidth: 250
+    nodeSpacing: 40
+    rankSpacing: 40
+    padding: 15
+    useMaxWidth: true
+---
 flowchart TD
-    A[scikit-learn Iris dataset: 150 samples] --> B[Standardize column names]
-    B --> C[Stratified train-test split]
-    C --> D[Training set: 120 samples]
-    C --> E[Test set: 30 samples]
-    D --> F[Train Random Forest]
-    F --> G[Cached model]
-    H[User CSV] --> I[CLI / FastAPI / Python API]
-    I --> J[Validate input features]
-    J --> K[Predict species and probabilities]
-    G --> K
-    K --> L[Prediction results]
-    E --> M[Model evaluation]
+    A["scikit-learn Iris dataset"] --> B["Standardize column names"]
+    B --> C["Stratified train-test split"]
+
+    C --> D["Training set: 120 samples"]
+    C --> E["Test set: 30 samples"]
+
+    D --> F["Train Random Forest"]
+    F --> G["Cached model"]
+
+    H["User CSV"] --> I["CLI / FastAPI / Python"]
+    I --> J["Validate input features"]
+
+    G --> K["Predict species and probabilities"]
+    J --> K
+    K --> L["Prediction results"]
+
+    E --> M["Model evaluation"]
     G --> M
-    M --> N[Classification accuracy]
+    M --> N["Classification accuracy"]
 ```
 
 核心計算邏輯集中於 `src/example/demo_module.py`，不依賴 CLI 或 Web API。不同介面共用相同的資料驗證與預測函式，以維持預測行為的一致性。
