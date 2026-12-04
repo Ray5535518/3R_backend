@@ -45,10 +45,17 @@ python scripts/prepare_data.py
 
 ## 本地安裝與使用
 
+### Windows PowerShell
 ```bash
 python -m venv .venv
-# Windows PowerShell: .\.venv\Scripts\Activate.ps1
-# Linux/macOS: source .venv/bin/activate
+.\.venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+```
+
+### Linux/MacOS
+```bash
+python -m venv .venv
+source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
@@ -56,7 +63,9 @@ pip install -e ".[dev]"
 
 ```bash
 iris-predict --input tests/data/iris_test_features.csv
-# 或
+```
+或
+```bash
 python -m example.cli --input tests/data/iris_test.csv
 ```
 
