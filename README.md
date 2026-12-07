@@ -32,8 +32,8 @@
 | --- | --- |
 | Dataset management | 載入 150 筆 Iris 資料，統一欄位名稱並進行分層抽樣。 |
 | Input validation | 檢查 CSV 是否為空、必要欄位是否存在，以及特徵值是否為有效有限數值。 |
-| Model training | 使用 `StandardScaler` 與 `LogisticRegression(max_iter=200)` 建立分類模型。
-| Model persistence | 將標準化參數、迴歸係數、截距與類別名稱儲存為 JSON，支援預訓練模型載入。 | |
+| Model training | 使用 `StandardScaler` 與 `LogisticRegression(max_iter=200)` 建立分類模型。 |
+| Model persistence | 將標準化參數、迴歸係數、截距與類別名稱儲存為 JSON，支援預訓練模型載入。 |
 | Model prediction | 支援單筆與批次預測，回傳預測品種、信心分數及各類別機率。 |
 | Model evaluation | 使用獨立測試集計算分類準確率（accuracy）。 |
 | Model caching | 在同一 Python 行程內快取已載入的預訓練模型，避免重複讀取 JSON。 |
@@ -80,7 +80,7 @@ flowchart TD
 ├── .github/workflows/ci.yml       # GitHub Actions CI
 ├── scripts/
 │   ├── prepare_data.py            # 產生分層測試資料
-│   └── train_model.py             # 模型產生腳本（核心模組提示的路徑）
+│   └── train_model.py             # 本地訓練、評估與 JSON 參數匯出
 ├── src/example/
 │   ├── __init__.py                # 套件版本 (0.2.0)
 │   ├── __main__.py                # python -m example 入口
@@ -275,9 +275,9 @@ print(f"Test accuracy: {accuracy:.2%}")
 
 ### 環境需求
 
-- Python 3.10 以上（程式使用 `X | None` 型別標註；實際支援版本以套件設定與相依套件為準）。
+- Python 3.10 以上（`setup.cfg` 的 `python_requires = >=3.10`）；Docker 使用 Python 3.11。
 - `pip`、`venv`；若從 GitHub 取得原始碼則需 Git。
-- 核心相依套件：NumPy、pandas、scikit-learn；Web API 使用 FastAPI 與 Uvicorn。
+- 核心相依套件與最低版本由 `setup.cfg` 定義；安裝時由 pip 自動解析。
 - 使用 Docker 部署時需 Docker Engine 或 Docker Desktop，以及 Docker Compose v2（整合部署時）。
 
 先從 GitHub clone 此 Repository，或下載原始碼，並在含有 `pyproject.toml`、`setup.cfg` 的專案根目錄開啟 Terminal。
@@ -302,11 +302,24 @@ python -m pip install -e ".[dev]"
 
 `-e` 表示 editable installation，修改原始碼後通常不需重新安裝；`[dev]` 安裝專案設定中定義的開發用額外套件。
 
-若只需執行專案而不需開發工具，可安裝基本套件：
+若只需執行專案而不需開發工具，可安裝基本套件（若來源尚無模型 JSON，建議先使用 editable installation 產生模型，再執行一般安裝）：
 
 ```bash
 python -m pip install .
 ```
+
+### 套件依賴與 CLI 入口
+
+| Runtime dependency | Minimum version | 用途 |
+| --- | --- | --- |
+| `numpy` | 1.26.0 | 標準化、矩陣運算與 Softmax |
+| `pandas` | 2.0.0 | CSV 讀取與 DataFrame 處理 |
+| `scikit-learn` | 1.4.0 | Iris 資料、分層切分、模型訓練與評估 |
+| `fastapi` | 0.110.0 | Web API |
+| `python-multipart` | 0.0.9 | CSV 表單上傳 |
+| `uvicorn[standard]` | 0.27.0 | ASGI 伺服器 |
+
+開發用 extras `[dev]` 包含 black、flake8、httpx、isort、pylint、pytest 與 pytest-cov。套件名稱為 `example`，版本為 `0.2.0`，並提供 `example` 與 `iris-predict` 兩個 console scripts，皆指向 `example.cli:main`。
 
 確認安裝：
 
@@ -319,13 +332,30 @@ python -c "from example.demo_module import load_iris_dataset; print(load_iris_da
 
 ### 準備預訓練模型
 
-安裝完成後，若預設 JSON 已隨專案提供，可直接執行推論；若缺少模型檔案，必須先產生模型。核心模組提示使用以下腳本：
+若預設 JSON 已隨專案提供，可直接執行推論，不必重新訓練。若缺少模型檔案，請先完成上述 editable installation，並在專案根目錄執行：
 
 ```bash
 python scripts/train_model.py
 ```
 
-若尚未提供該腳本，也可直接使用核心函式建立預設模型：
+`scripts/train_model.py` 的 `main()` 使用 argparse 解析 `--output`，以固定種子 42 進行分層切分，使用 120 筆訓練資料估計模型參數，儲存 JSON，最後使用另外 30 筆測試資料計算 accuracy。評估時直接傳入本次訓練的模型，因此不需要重新載入 JSON。
+
+| 參數 | 說明 |
+| --- | --- |
+| `--output` | 選填；指定輸出 JSON 路徑，預設為 `DEFAULT_MODEL_PATH`。 |
+| `--help` | 顯示腳本的使用說明。 |
+
+在 editable installation 下，預設輸出為 `src/example/models/iris_model.json`。如需指定其他輸出位置：
+
+```bash
+python scripts/train_model.py --output artifacts/iris_model.json
+```
+
+自訂路徑不會改變 `get_trained_model()` 的預設載入位置；若要使用自訂模型，請透過 `load_model_parameters(Path(...))` 載入，再將模型傳入預測函式。
+
+腳本會輸出訓練筆數、亂數種子、測試筆數、四位小數的 accuracy 與 JSON 儲存路徑。實際 accuracy 以執行結果為準。
+
+亦可直接透過核心函式訓練並儲存：
 
 ```bash
 python -c "from example.demo_module import train_model, save_model_parameters; print(save_model_parameters(train_model()))"
@@ -337,7 +367,18 @@ python -c "from example.demo_module import train_model, save_model_parameters; p
 python -c "from example.demo_module import get_trained_model, evaluate_model; print(get_trained_model().classes_); print(evaluate_model())"
 ```
 
-此步驟應在具有寫入模型目錄權限的環境進行。評估結果以實際執行為準。
+### 模型參數的套件打包
+
+`setup.cfg` 已包含以下設定：
+
+```ini
+[options.package_data]
+example = models/*.json
+```
+
+這使 `models/` 中已存在的 JSON 可以隨 Python 套件安裝。此設定不會自行產生模型檔案。若要發布套件或建置 Docker Image，應先確認來源目錄中的 `src/example/models/iris_model.json` 已存在；一般安裝後的模型位置則是已安裝套件內的 `example/models/iris_model.json`。
+
+若在同一 Python process 內更新 JSON，已快取的模型不會自動更新，可呼叫 `get_trained_model.cache_clear()` 或重新啟動 process。
 
 ## 使用方法
 
@@ -347,6 +388,12 @@ python -c "from example.demo_module import get_trained_model, evaluate_model; pr
 
 ```bash
 iris-predict --input tests/data/iris_test_features.csv
+```
+
+亦可使用另一個已註冊的 CLI 指令：
+
+```bash
+example --input tests/data/iris_test_features.csv
 ```
 
 亦可使用 Python module 入口：
@@ -451,18 +498,42 @@ CLI 的呈現方式及 API 最外層回應結構以 `cli.py`、`api.py` 實作�
 
 ### 1. Build Docker Image
 
-建置前須確認預訓練 JSON 已存在，並確認 Dockerfile 或套件設定會將 `models/iris_model.json` 包含在容器安裝後的 `example` 套件目錄中；若建置流程本身負責產生模型，則確認其產出路徑正確。
+Dockerfile 以 `python:3.11-slim` 為基底，工作目錄為 `/app`，複製套件設定、README、`src/` 與 `scripts/`，並使用 `pip install --no-cache-dir .` 安裝套件及執行階段依賴。`EXPOSE 8000` 宣告 API 使用的連接埠，但不會自行啟動或發布 API。
 
-在專案根目錄執行：
+**目前 Dockerfile 不會執行模型訓練。** 因此必須在建置前確保來源目錄中的預訓練模型 JSON 已存在。如果尚未產生，先在本機的 editable installation 環境執行：
+
+```bash
+python scripts/train_model.py
+```
+
+確認模型存在（跨平台）：
+
+```bash
+python -c "from pathlib import Path; assert Path('src/example/models/iris_model.json').is_file(), 'Missing model JSON'"
+```
+
+確認 `.dockerignore` 未排除該檔案後，在專案根目錄建置：
 
 ```bash
 docker build -t iris-backend:0.2.0 .
 docker images iris-backend
 ```
 
+`COPY src ./src` 將來源模型帶入 Image 的建置環境，`setup.cfg` 的 package data 設定則將其納入已安裝的套件。建置成功後建議實際驗證：
+
+```bash
+docker run --rm --entrypoint python iris-backend:0.2.0 -c "from example.demo_module import DEFAULT_MODEL_PATH, get_trained_model; print(DEFAULT_MODEL_PATH); print(get_trained_model().classes_)"
+```
+
+此指令可確認容器內的模型檔案確實能被載入，而非僅確認 Image 建置成功。
+
 ### 2. Run CLI with Docker
 
-Dockerfile 預設執行 `iris-predict`，因此可直接在 Image 名稱後傳入 CLI 參數。
+Dockerfile 設定 `ENTRYPOINT ["iris-predict"]` 與 `CMD ["--help"]`，因此不帶參數時顯示 CLI 說明，傳入 `--input` 時則執行預測。
+
+```bash
+docker run --rm iris-backend:0.2.0
+```
 
 Linux / macOS：
 
@@ -491,7 +562,19 @@ CLI 是一次性任務，預測完成後 Container 正常結束，不需要維�
 
 若 Image 已發布至 Docker Hub，可使用 `docker pull <username>/<image>:<tag>` 下載，再將上述 `docker run` 中的 Image 名稱替換為對應名稱。
 
-### 3. Run with Docker Compose
+### 3. Run FastAPI with Docker
+
+若只需要後端 API，可覆寫預設 CLI entrypoint：
+
+```bash
+docker run --rm -p 8000:8000 --entrypoint uvicorn iris-backend:0.2.0 example.api:app --host 0.0.0.0 --port 8000
+```
+
+在另一個 Terminal 使用 `curl http://localhost:8000/health` 檢查服務，或開啟 `http://localhost:8000/docs`。`-p 8000:8000` 將容器的 API 連接埠映射至本機。
+
+### 4. Run with Docker Compose
+
+與單獨建置 Image 相同，請先確認來源模型 JSON 已存在。
 
 ```bash
 docker compose up --build
