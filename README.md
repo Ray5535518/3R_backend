@@ -18,6 +18,7 @@
 - [系統架構與預測流程](#系統架構與預測流程)
 - [專案結構](#專案結構)
 - [資料集與分類模型](#資料集與分類模型)
+- [預訓練模型管理與發布](#預訓練模型管理與發布)
 - [核心函式說明](#核心函式說明)
 - [安裝方法](#安裝方法)
 - [使用方法](#使用方法)
@@ -98,6 +99,7 @@ flowchart TD
 │   └── integration/
 │       ├── test_cli.py            # CLI 整合測試
 │       └── test_api.py            # API 整合測試
+├── .dockerignore                  # 排除不必要的 Docker Build Context 檔案
 ├── Dockerfile                     # Docker Image 建置設定
 ├── compose.yaml                   # 前後端服務編排
 ├── Makefile                       # 開發與測試指令
@@ -176,6 +178,68 @@ $$
 | `coef`, `intercept` | 各類別的迴歸係數與截距（預設形狀為 3×4 與 3） |
 | `random_state` | 訓練使用的亂數種子 |
 | `training_samples` | 訓練樣本數 |
+
+## 預訓練模型管理與發布
+
+本專案採用 **Train once, predict many times** 的設計。模型在本機訓練完成後，將 StandardScaler 與 Logistic Regression 的數值參數保存為 `src/example/models/iris_model.json`，並以此檔案作為後續 CLI、FastAPI 與 Docker 推論的共同模型來源。使用者不需要為每次預測重新訓練模型。
+
+### 模型生命週期
+
+```mermaid
+---
+config:
+  htmlLabels: false
+  flowchart:
+    wrappingWidth: 240
+---
+flowchart TD
+    A[Train locally] --> B[Evaluate on test set]
+    A --> C[Save model JSON]
+    C --> D[Track in Git]
+    C --> E[Package data]
+    E --> F[Docker build]
+    E --> G[Python installation]
+    F --> H[Load and cache]
+    G --> H
+    H --> I[Predict without retraining]
+```
+
+模型訓練腳本實際上先儲存 JSON，再使用同一個已訓練模型評估測試集。Git 追蹤是建議的發布流程，並非訓練腳本的自動行為。
+
+| 階段 | 對應檔案或函式 | 說明 |
+| --- | --- | --- |
+| Training | `scripts/train_model.py`, `train_model()` | 使用固定種子 42 與 120 筆分層訓練資料估計模型。 |
+| Evaluation | `evaluate_model()` | 使用獨立的 30 筆測試資料計算 accuracy。 |
+| Persistence | `save_model_parameters()` | 將模型參數匯出為 JSON。 |
+| Packaging | `setup.cfg` | 透過 `models/*.json` 將既有參數檔納入套件。 |
+| Deployment | `Dockerfile`, `.dockerignore` | 將來源模型納入建置環境並安裝套件。 |
+| Inference | `load_model_parameters()`, `get_trained_model()` | 讀取已儲存參數並在同一 Python process 內快取。 |
+
+### 模型檔案的版本控制
+
+建議將 `src/example/models/iris_model.json` 與對應訓練程式一併提交至 Git Repository，使其他使用者 clone 專案後可以直接安裝、部署與推論，不必重新訓練。此 JSON 僅包含模型數值參數及中繼資料，不包含逐筆訓練資料。
+
+確認模型是否存在及已被 Git 追蹤：
+
+```bash
+python -c "from pathlib import Path; assert Path('src/example/models/iris_model.json').is_file()"
+git ls-files src/example/models/iris_model.json
+```
+
+若第二個指令沒有輸出，檢查是否受到 Git ignore 規則影響：
+
+```bash
+git check-ignore -v src/example/models/iris_model.json
+```
+
+若模型尚未產生，先完成 editable installation，再執行 `python scripts/train_model.py`。確認模型內容及測試結果後，可將模型加入版本控制：
+
+```bash
+git add src/example/models/iris_model.json
+git commit -m "chore: include pretrained Iris model parameters"
+```
+
+若模型已被忽略，應先檢視並適當調整 `.gitignore`，而不是直接強制加入。模型更新時建議同步記錄訓練設定、相依套件版本與測試準確率。固定亂數種子有助於重現訓練結果，但不保證不同套件版本產生完全相同的參數。
 
 ## 核心函式說明
 
@@ -526,6 +590,30 @@ docker run --rm --entrypoint python iris-backend:0.2.0 -c "from example.demo_mod
 ```
 
 此指令可確認容器內的模型檔案確實能被載入，而非僅確認 Image 建置成功。
+
+#### Docker Build Context and Model Packaging
+
+本專案的 `.dockerignore` 排除不必要的版本控制資訊、虛擬環境、Python 快取、測試報告及建置產物，以減少 Docker Build Context 大小。
+
+| 排除規則 | 用途 |
+| --- | --- |
+| `.git`, `.gitignore` | 排除版本控制資訊及 Git ignore 設定。 |
+| `.venv`, `venv` | 排除本機 Python 虛擬環境。 |
+| `__pycache__`, `*.pyc` | 排除 Python 快取及編譯檔案。 |
+| `.pytest_cache`, `.coverage`, `htmlcov` | 排除測試快取及覆蓋率報告。 |
+| `build`, `dist`, `*.egg-info` | 排除套件建置產物及中繼資料。 |
+
+目前 `.dockerignore` 未排除 `models/` 或 `*.json`，因此只要來源模型存在，`COPY src ./src` 即可將它複製至建置環境，再由 `pip install --no-cache-dir .` 配合 `setup.cfg` 的 `[options.package_data]` 安裝模型。Dockerfile 本身不會產生模型；若 JSON 不存在，Image 仍可能建置成功，但預設模型載入時會發生 `FileNotFoundError`。
+
+確認已安裝的模型檔案存在、可載入且能執行評估：
+
+```bash
+docker run --rm --entrypoint python iris-backend:0.2.0 -c "from example.demo_module import DEFAULT_MODEL_PATH, get_trained_model, evaluate_model; assert DEFAULT_MODEL_PATH.is_file(), DEFAULT_MODEL_PATH; print(DEFAULT_MODEL_PATH); print(get_trained_model().classes_); print(evaluate_model())"
+```
+
+預設三個類別為 `setosa`、`versicolor`、`virginica`；accuracy 以實際執行結果為準。上述檢查比單純執行 `docker images` 或 CLI `--help` 更能確認預訓練模型可用。
+
+更新來源 JSON 後，須重新建置 Docker Image（Compose 部署時使用 `docker compose up --build`），並以更新後的 Image 啟動容器；既有 Image 不會自動同步本機檔案。
 
 ### 2. Run CLI with Docker
 
