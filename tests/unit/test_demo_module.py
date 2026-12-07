@@ -9,13 +9,17 @@ import pandas as pd
 import pytest
 
 from example.demo_module import (
+    DEFAULT_MODEL_PATH,
     FEATURE_COLUMNS,
     TARGET_COLUMN,
     evaluate_model,
+    get_trained_model,
     load_iris_dataset,
     load_iris_splits,
+    load_model_parameters,
     predict_csv,
     predict_dataframe,
+    save_model_parameters,
     train_model,
     validate_input_dataframe,
 )
@@ -145,3 +149,37 @@ def test_train_and_evaluate_require_target_column() -> None:
 
     with pytest.raises(ValueError, match="Missing target column"):
         evaluate_model(test_df=features_only)
+
+
+def test_pretrained_model_artifact_loads_and_matches_training(tmp_path: Path) -> None:
+    """Pretrained JSON parameters load cleanly and reproduce trained predictions."""
+    assert DEFAULT_MODEL_PATH.exists()
+
+    loaded_model = get_trained_model()
+    fresh_model = train_model()
+
+    test_df = pd.read_csv(IRIS_TEST_CSV)
+    loaded_preds = predict_dataframe(test_df, model=loaded_model)
+    fresh_preds = predict_dataframe(test_df, model=fresh_model)
+
+    assert [item["predicted_species"] for item in loaded_preds] == [
+        item["predicted_species"] for item in fresh_preds
+    ]
+    assert evaluate_model(test_df=test_df, model=loaded_model) >= 0.85
+
+    roundtrip_path = save_model_parameters(fresh_model, tmp_path / "iris_model.json")
+    reloaded = load_model_parameters(roundtrip_path)
+    assert reloaded == fresh_model
+
+
+def test_load_model_parameters_errors_on_missing_or_invalid_file(
+    tmp_path: Path,
+) -> None:
+    """Missing or malformed model parameter files raise clear errors."""
+    with pytest.raises(FileNotFoundError, match="Pretrained model file not found"):
+        load_model_parameters(tmp_path / "missing_model.json")
+
+    invalid_file = tmp_path / "invalid_model.json"
+    invalid_file.write_text('{"classes": ["setosa"]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="missing required key"):
+        load_model_parameters(invalid_file)

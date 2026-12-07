@@ -1,4 +1,4 @@
-.PHONY: install prepare-data format lint test-pytest run-api clean
+.PHONY: install prepare-data train-model format lint test-pytest run-api clean
 
 PYTHON ?= python
 
@@ -7,6 +7,9 @@ install:
 
 prepare-data:
 	$(PYTHON) scripts/prepare_data.py
+
+train-model:
+	$(PYTHON) scripts/train_model.py
 
 format:
 	isort --profile black .
